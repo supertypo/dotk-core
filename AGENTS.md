@@ -24,7 +24,7 @@ crate is and how to build it.
   only through `sign::accept_wallet_sig` or `sign::accept_funding_sig_script`.
 - Change follows the intent's outputs unless the intent sets `change_index`. A placed change is an
   output that a covenant requires, so it holds at least `MIN_OUTPUT_VALUE` and never folds into the
-  fee. No registry intent, unfunded evict or card mint takes a placed change.
+  fee. No registry intent, unfunded evict, card mint or pending output takes a placed change.
 - Treat a manifest as hostile input. Nothing that it declares can panic this crate, and its
   bytecode counts only after it hashes to the template hashes that the manifest pins. Those pins
   protect only a manifest that the caller trusts.
