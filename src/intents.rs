@@ -85,8 +85,8 @@ pub struct IntentOutput {
     pub role: String,
 }
 
-/// A protocol transaction without its funding inputs and change, which must come strictly after the
-/// protocol inputs and outputs.
+/// A protocol transaction without its funding inputs and change. Funding comes strictly after the
+/// protocol inputs, and change after the protocol outputs unless `change_index` places it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TxIntent {
     pub kind: String,

@@ -1,5 +1,6 @@
-//! Turns a `TxIntent` into a consensus transaction. Card inputs, funding, a minted card and change all
-//! follow the protocol inputs and outputs, where no covenant looks.
+//! Turns a `TxIntent` into a consensus transaction. Card inputs, funding and a minted card follow the
+//! protocol inputs and outputs, where no covenant looks. Change follows them too, unless the intent
+//! places it at the index its covenant leaves free.
 
 use anyhow::{Result, ensure};
 use kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE;
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::cards::{CARD_MAGIC, CARD_VALUE, CardInput, CardPlan, encode_payload};
 use crate::intents::{Outpoint, TxIntent, budgets};
 
-/// Change below this folds into the fee instead of becoming an output.
+/// Change below this folds into the fee instead of becoming an output, unless the intent places it.
 pub const DUST_SOMPI: u64 = 100_000;
 
 /// The most network fee any transaction built here can pay: 5 KAS. A constant, so no configuration
@@ -255,6 +256,20 @@ fn build(
     payload: &[u8],
 ) -> Result<AssembledTx> {
     ensure!(cards.mint.is_none() || intent.change_index.is_none(), "a {} with a placed change mints no card", intent.kind);
+    // A placed change shifts the outputs after it, and a pending output names its index before the shift.
+    ensure!(
+        intent.pending_output_index.is_none() || intent.change_index.is_none(),
+        "a {} with a pending output places no change",
+        intent.kind
+    );
+    if let Some(index) = intent.change_index {
+        ensure!(
+            index as usize <= intent.outputs.len(),
+            "a {} places its change at {index}, past its {} outputs",
+            intent.kind,
+            intent.outputs.len()
+        );
+    }
     ensure!(
         cards.mint.is_none() || payload.is_empty(),
         "a mint writes the payload, so a {} with a card carries no other",
@@ -335,12 +350,6 @@ fn build(
         None => {}
         // A placed change is an output the covenant requires, so it never folds into the fee.
         Some(index) => {
-            ensure!(
-                index as usize <= intent.outputs.len(),
-                "a {} places its change at {index}, past its {} outputs",
-                intent.kind,
-                intent.outputs.len()
-            );
             ensure!(
                 change >= crate::params::MIN_OUTPUT_VALUE,
                 "{INSUFFICIENT_FUNDING}: the change of this {} at output {index} is {change}, below the {} sompi floor",
@@ -575,6 +584,39 @@ mod tests {
             "74b6f7cd2f825c4676c2aceef120e5b5157596e48752e90d5ade6cec49166f3c",
         ),
     ];
+
+    /// Change under the dust floor folds into the fee when the intent places none.
+    #[test]
+    fn unplaced_dust_change_still_folds_into_the_fee() {
+        let t = fixture::templates();
+        let (_, active, _) = fixture::active(&t, "kaspa");
+        let transfer = transfer_intent(&t, &active, OwnerType::Pubkey, &owner(6), 0).unwrap();
+        let funded = [coin(0xf0, 10 * 100_000_000)];
+        let (_, change) = assemble(&transfer, &funded, SPK, 100_000).unwrap().change.unwrap();
+        let short = [coin(0xf0, 10 * 100_000_000 - change + DUST_SOMPI - 1)];
+        let folded = assemble(&transfer, &short, SPK, 100_000).unwrap();
+        assert_eq!(folded.change, None);
+        assert_eq!(folded.tx.outputs.len(), transfer.outputs.len());
+    }
+
+    /// A bad index fails as itself, before any funding check, so a coin-selecting caller never
+    /// reads it as a shortfall.
+    #[test]
+    fn a_change_index_past_the_outputs_is_refused_before_the_funding() {
+        let t = fixture::templates();
+        let intent = placed(&t, 9);
+        let why = assemble(&intent, &[], SPK, 100_000).err().unwrap().to_string();
+        assert!(why.contains("past its") && !why.contains(INSUFFICIENT_FUNDING), "{why}");
+    }
+
+    #[test]
+    fn an_intent_with_a_pending_output_places_no_change() {
+        let t = fixture::templates();
+        let mut intent = placed(&t, 1);
+        intent.pending_output_index = Some(0);
+        let why = assemble(&intent, &[coin(0xf0, 10 * 100_000_000)], SPK, 100_000).err().unwrap().to_string();
+        assert!(why.contains("pending output"), "{why}");
+    }
 
     /// A transfer's input with free outputs, under a kind that no registry check knows.
     fn placed(t: &crate::contracts::Templates, index: u32) -> TxIntent {
