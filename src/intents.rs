@@ -104,7 +104,8 @@ pub struct TxIntent {
     #[serde(default)]
     pub pending_output_index: Option<u32>,
     /// Where the change goes among the intent's outputs. `None` appends it. A placed change must
-    /// hold at least `MIN_OUTPUT_VALUE`, and no registry kind places one.
+    /// hold at least `MIN_OUTPUT_VALUE`. No registry kind places one, and neither does an intent
+    /// with a card mint or a pending output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_index: Option<u32>,
 }
