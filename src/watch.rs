@@ -490,6 +490,7 @@ pub fn evict_shape(
         released: released.saturating_sub(spent),
         pending_state: None,
         pending_output_index: None,
+        change_index: None,
     })
 }
 
@@ -561,6 +562,7 @@ pub fn release_shape(
         released: released.saturating_sub(params.gap_value),
         pending_state: None,
         pending_output_index: None,
+        change_index: None,
     })
 }
 

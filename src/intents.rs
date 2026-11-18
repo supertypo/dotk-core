@@ -103,6 +103,10 @@ pub struct TxIntent {
     pub pending_state: Option<DeedState>,
     #[serde(default)]
     pub pending_output_index: Option<u32>,
+    /// Where the change goes among the intent's outputs. `None` appends it. A placed change must
+    /// hold at least `MIN_OUTPUT_VALUE`, and no registry kind places one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_index: Option<u32>,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -179,6 +183,8 @@ pub fn validate_against_params(intent: &TxIntent, params: &Params, name: Option<
         "evict" => &["mergedGap", "depositToDevfund"],
         other => anyhow::bail!("this build knows no intent of kind {other}"),
     };
+    // A covenant pins every output index, so a registry intent's change always comes last.
+    ensure!(intent.change_index.is_none(), "a {} appends its change and never places it", intent.kind);
     let roles: Vec<&str> = intent.outputs.iter().map(|o| o.role.as_str()).collect();
     ensure!(roles == expected, "a {} writes {expected:?}, and this one writes {roles:?}", intent.kind);
 
@@ -250,6 +256,7 @@ pub fn split_intent_unchecked(t: &Templates, gap: &GapUtxo, new_key: &[u8; 32], 
         released: 0,
         pending_state: Some(newborn),
         pending_output_index: Some(2),
+        change_index: None,
     })
 }
 
@@ -315,6 +322,7 @@ pub fn activate_intent(
         released: deed.value.saturating_sub(outputs_value),
         pending_state: None,
         pending_output_index: None,
+        change_index: None,
     })
 }
 
@@ -361,6 +369,7 @@ pub fn transfer_intent(
         released: 0,
         pending_state: None,
         pending_output_index: None,
+        change_index: None,
     })
 }
 

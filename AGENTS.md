@@ -22,6 +22,9 @@ crate is and how to build it.
 - Every change output must be committed to by a `SIGHASH_ALL` signature, because a covenant pins
   only its own outputs. The unfunded evict is the one exception. A wallet's signature is adopted
   only through `sign::accept_wallet_sig` or `sign::accept_funding_sig_script`.
+- Change follows the intent's outputs unless the intent sets `change_index`. A placed change is an
+  output that a covenant requires, so it holds at least `MIN_OUTPUT_VALUE` and never folds into the
+  fee. No registry intent, unfunded evict or card mint takes a placed change.
 - Treat a manifest as hostile input. Nothing that it declares can panic this crate, and its
   bytecode counts only after it hashes to the template hashes that the manifest pins. Those pins
   protect only a manifest that the caller trusts.

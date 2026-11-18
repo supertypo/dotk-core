@@ -406,7 +406,16 @@ pub fn devfund_output(t: &Templates, value: u64) -> IntentOutput {
 }
 
 pub fn shape(kind: &str, inputs: Vec<IntentInput>, outputs: Vec<IntentOutput>) -> TxIntent {
-    TxIntent { kind: kind.into(), inputs, outputs, required_funding: 0, released: 0, pending_state: None, pending_output_index: None }
+    TxIntent {
+        kind: kind.into(),
+        inputs,
+        outputs,
+        required_funding: 0,
+        released: 0,
+        pending_state: None,
+        pending_output_index: None,
+        change_index: None,
+    }
 }
 
 /// An activate with any deed state, revealed name, owner key and fee, and the continuation the

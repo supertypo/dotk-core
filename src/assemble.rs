@@ -137,6 +137,7 @@ fn assemble_with_change_duty(
 /// takes a bounty nobody was owed.
 pub fn assemble_unfunded_evict(intent: &TxIntent, payout_spk: &str, fee: u64) -> Result<AssembledTx> {
     ensure!(intent.kind == "evict", "only an evict may be built unfunded, never a {}", intent.kind);
+    ensure!(intent.change_index.is_none(), "an unfunded evict pays its bounty last and never places it");
     build(intent, &CardPlan::default(), &[], payout_spk, fee, &[])
 }
 
@@ -253,6 +254,7 @@ fn build(
     fee: u64,
     payload: &[u8],
 ) -> Result<AssembledTx> {
+    ensure!(cards.mint.is_none() || intent.change_index.is_none(), "a {} with a placed change mints no card", intent.kind);
     ensure!(
         cards.mint.is_none() || payload.is_empty(),
         "a mint writes the payload, so a {} with a card carries no other",
@@ -321,13 +323,40 @@ fn build(
     ensure!(total_in >= needed, "{INSUFFICIENT_FUNDING}: in {total_in}, out {total_out} + fee {fee}");
     let change = total_in - total_out - fee;
     let mut change_info = None;
-    if change >= DUST_SOMPI {
-        change_info = Some((outputs.len() as u32, change));
-        outputs.push(TransactionOutput {
-            value: change,
-            script_public_key: ScriptPublicKey::from_vec(0, unhex(change_spk)?),
-            covenant: None,
-        });
+    match intent.change_index {
+        None if change >= DUST_SOMPI => {
+            change_info = Some((outputs.len() as u32, change));
+            outputs.push(TransactionOutput {
+                value: change,
+                script_public_key: ScriptPublicKey::from_vec(0, unhex(change_spk)?),
+                covenant: None,
+            });
+        }
+        None => {}
+        // A placed change is an output the covenant requires, so it never folds into the fee.
+        Some(index) => {
+            ensure!(
+                index as usize <= intent.outputs.len(),
+                "a {} places its change at {index}, past its {} outputs",
+                intent.kind,
+                intent.outputs.len()
+            );
+            ensure!(
+                change >= crate::params::MIN_OUTPUT_VALUE,
+                "{INSUFFICIENT_FUNDING}: the change of this {} at output {index} is {change}, below the {} sompi floor",
+                intent.kind,
+                crate::params::MIN_OUTPUT_VALUE
+            );
+            change_info = Some((index, change));
+            outputs.insert(
+                index as usize,
+                TransactionOutput {
+                    value: change,
+                    script_public_key: ScriptPublicKey::from_vec(0, unhex(change_spk)?),
+                    covenant: None,
+                },
+            );
+        }
     }
 
     let covenant_inputs: Vec<usize> = (0..intent.inputs.len()).collect();
@@ -456,5 +485,196 @@ mod tests {
         let card_shaped = [&CARD_MAGIC[..], b"rest"].concat();
         let why = assemble_with_payload(&transfer, &funded, SPK, 100_000, &card_shaped).err().unwrap().to_string();
         assert!(why.contains("under the card magic"), "{why}");
+    }
+
+    fn digest(bytes: &[u8]) -> String {
+        blake3::hash(bytes).to_hex().to_string()
+    }
+
+    /// Every existing intent leaves `change_index` out, so its JSON and its transaction keep their
+    /// bytes. The digests are those of the assembler that appends every change.
+    #[test]
+    fn an_intent_without_a_placed_change_assembles_as_before() {
+        let t = fixture::templates();
+        let (pred, active, succ) = fixture::active(&t, "kaspa");
+        let (ppred, pending, psucc) = fixture::pending(&t, "kaspa");
+        let whole = fixture::gap(&t, crate::registry::KEY_MIN, crate::registry::KEY_MAX, 0xa3);
+        let funded = [coin(0xf0, 10 * 100_000_000)];
+        let transfer = transfer_intent(&t, &active, OwnerType::Pubkey, &owner(6), 0).unwrap();
+        let evict = evict_intent(&t, &ppred, &pending, &psucc).unwrap();
+        let next = crate::state::DeedState { owner: owner(6), ..active.state };
+        let mint = crate::cards::CardMint::for_deed(&next, vec![0xa0], OwnerType::Pubkey, owner(6)).unwrap();
+        let plan = CardPlan { mint: Some(mint), sweep: vec![] };
+        let built: Vec<(TxIntent, AssembledTx)> = vec![
+            {
+                let i = split_intent(&t, &whole, "kaspa", OwnerType::Pubkey, &owner(5)).unwrap();
+                let a = assemble(&i, &funded, SPK, 100_000).unwrap();
+                (i, a)
+            },
+            {
+                let i = activate_intent(&t, &pending, "kaspa", OwnerType::Pubkey, &owner(5)).unwrap();
+                let a = assemble(&i, &funded, SPK, 100_000).unwrap();
+                (i, a)
+            },
+            (transfer.clone(), assemble(&transfer, &funded, SPK, 100_000).unwrap()),
+            (transfer.clone(), assemble_with_cards(&transfer, &plan, &funded, SPK, 100_000).unwrap()),
+            (transfer.clone(), assemble_with_payload(&transfer, &funded, SPK, 100_000, b"terms").unwrap()),
+            {
+                let i = release_intent(&t, &pred, &active, &succ, 0).unwrap();
+                let a = assemble(&i, &funded, SPK, 100_000).unwrap();
+                (i, a)
+            },
+            (evict.clone(), assemble(&evict, &funded, SPK, 100_000).unwrap()),
+            (evict.clone(), assemble_unfunded_evict(&evict, SPK, 100_000).unwrap()),
+        ];
+        let got: Vec<(String, String)> = built
+            .iter()
+            .map(|(intent, asm)| {
+                let json = serde_json::to_vec(intent).unwrap();
+                assert!(!String::from_utf8_lossy(&json).contains("change_index"), "{} carries no change_index", intent.kind);
+                (digest(&json), digest(&serde_json::to_vec(&asm.tx).unwrap()))
+            })
+            .collect();
+        let want: [(&str, &str); 8] = GOLDEN;
+        for ((intent, _), ((json, tx), (want_json, want_tx))) in built.iter().zip(got.iter().zip(want)) {
+            assert_eq!((json.as_str(), tx.as_str()), (want_json, want_tx), "{}", intent.kind);
+        }
+    }
+
+    const GOLDEN: [(&str, &str); 8] = [
+        (
+            "4e0cf475b89ee7cbf4e3da357803b516ce1d39ba67b3933b0e09248124b982e6",
+            "b362a5997651c502d8d93e7b804635136d73255d6564217a2433e42cc2b3be7e",
+        ),
+        (
+            "e83fa68ad70d4b916f45f2c5dbeb2adf5892024b41f66879b7169d9b66586f81",
+            "f1f22fd8e61d38f3779c6ff6b88c376cb7b190e7317a8bdbdf56992a732078e0",
+        ),
+        (
+            "d1c048985c9f17ffc96f966e2085d805bb934b7e0e1cfc23cfda98af203b4acd",
+            "8512a9e25a1c59a77290698c34970555767fe2a8319f282619ab2add0792e873",
+        ),
+        (
+            "d1c048985c9f17ffc96f966e2085d805bb934b7e0e1cfc23cfda98af203b4acd",
+            "cc3c8b98aa0d07dfa2e7bb80af208965a0460de4d882bd9b9ef5f7274126982a",
+        ),
+        (
+            "d1c048985c9f17ffc96f966e2085d805bb934b7e0e1cfc23cfda98af203b4acd",
+            "701f88ab842a0ed046d5dcc73a8c92910bbd536fd53a7335925d109f937131db",
+        ),
+        (
+            "60f7cbfd0c9b5abb532d8f5590aa1ecad791e1f6521bfab476e60c96892f2d27",
+            "ced09cbf7b4fc0adc6b1e64993d0c197c2758c66470b85dd46ab25abc97ad983",
+        ),
+        (
+            "58fb047cf618f6af92a5ff0803d296382058dbb3b77966f561dab868267de750",
+            "fe9aa2c1069d33afe377f5b45782c8cff4eba801a1dae2b8039a8c86213655bb",
+        ),
+        (
+            "58fb047cf618f6af92a5ff0803d296382058dbb3b77966f561dab868267de750",
+            "74b6f7cd2f825c4676c2aceef120e5b5157596e48752e90d5ade6cec49166f3c",
+        ),
+    ];
+
+    /// A transfer's input with free outputs, under a kind that no registry check knows.
+    fn placed(t: &crate::contracts::Templates, index: u32) -> TxIntent {
+        let (_, active, _) = fixture::active(t, "kaspa");
+        let mut intent = transfer_intent(t, &active, OwnerType::Pubkey, &owner(6), 0).unwrap();
+        intent.kind = "placed".into();
+        let dest = |b: u8| format!("20{}ac", format!("{b:02x}").repeat(32));
+        intent.outputs.push(crate::intents::IntentOutput { value: 30_000_000, spk: dest(0x33), covenant: None, role: "plain".into() });
+        intent.outputs.push(crate::intents::IntentOutput { value: 40_000_000, spk: dest(0x44), covenant: None, role: "plain".into() });
+        intent.change_index = Some(index);
+        intent
+    }
+
+    #[test]
+    fn a_placed_change_sits_at_its_index() {
+        let t = fixture::templates();
+        let fee = 100_000;
+        for index in 0..=3u32 {
+            let intent = placed(&t, index);
+            let funding = 70_000_000 + fee + crate::params::MIN_OUTPUT_VALUE;
+            let asm = assemble(&intent, &[coin(0xf0, funding)], SPK, fee).unwrap();
+            assert_eq!(asm.change, Some((index, crate::params::MIN_OUTPUT_VALUE)), "the floor itself is enough");
+            let mut rest: Vec<u64> = asm.tx.outputs.iter().map(|o| o.value).collect();
+            assert_eq!(rest.remove(index as usize), crate::params::MIN_OUTPUT_VALUE);
+            assert_eq!(rest, intent.outputs.iter().map(|o| o.value).collect::<Vec<_>>(), "the intent's outputs keep their order");
+            assert_eq!(asm.tx.outputs[index as usize].script_public_key.script(), &unhex(SPK).unwrap()[..]);
+        }
+        let why = assemble(&placed(&t, 4), &[coin(0xf0, 10 * 100_000_000)], SPK, fee).err().unwrap().to_string();
+        assert!(why.contains("past its 3 outputs"), "{why}");
+    }
+
+    /// A placed change is an output that a covenant requires, so a small one asks for funding
+    /// instead of folding into the fee.
+    #[test]
+    fn a_placed_change_below_the_floor_asks_for_funding() {
+        let t = fixture::templates();
+        let fee = 100_000;
+        for change in [0, 1, DUST_SOMPI - 1, DUST_SOMPI, crate::params::MIN_OUTPUT_VALUE - 1] {
+            let funding = 70_000_000 + fee + change;
+            let why = assemble(&placed(&t, 1), &[coin(0xf0, funding)], SPK, fee).err().unwrap().to_string();
+            assert!(why.starts_with(INSUFFICIENT_FUNDING), "{change}: {why}");
+        }
+        let why = assemble(&placed(&t, 1), &[coin(0xf0, 70_000_000)], SPK, fee).err().unwrap().to_string();
+        assert!(why.starts_with(INSUFFICIENT_FUNDING), "{why}");
+    }
+
+    #[test]
+    fn a_placed_change_still_needs_a_signed_input() {
+        let t = fixture::templates();
+        let mut intent = placed(&t, 1);
+        intent.inputs[0].value += 70_000_000 + crate::params::MIN_OUTPUT_VALUE + 100_000;
+        let why = assemble(&intent, &[], SPK, 100_000).err().unwrap().to_string();
+        assert!(why.contains("nothing commits to that output"), "{why}");
+    }
+
+    #[test]
+    fn a_placed_change_is_refused_with_a_mint_on_an_unfunded_evict_and_on_every_registry_kind() {
+        let t = fixture::templates();
+        let (pred, active, succ) = fixture::active(&t, "kaspa");
+        let (ppred, pending, psucc) = fixture::pending(&t, "kaspa");
+        let whole = fixture::gap(&t, crate::registry::KEY_MIN, crate::registry::KEY_MAX, 0xa3);
+        let funded = [coin(0xf0, 10 * 100_000_000)];
+
+        let mut transfer = transfer_intent(&t, &active, OwnerType::Pubkey, &owner(6), 0).unwrap();
+        transfer.change_index = Some(1);
+        let next = crate::state::DeedState { owner: owner(6), ..active.state };
+        let mint = crate::cards::CardMint::for_deed(&next, vec![0xa0], OwnerType::Pubkey, owner(6)).unwrap();
+        let plan = CardPlan { mint: Some(mint), sweep: vec![] };
+        let why = assemble_with_cards(&transfer, &plan, &funded, SPK, 100_000).err().unwrap().to_string();
+        assert!(why.contains("mints no card"), "{why}");
+
+        let mut evict = evict_intent(&t, &ppred, &pending, &psucc).unwrap();
+        evict.change_index = Some(2);
+        let why = assemble_unfunded_evict(&evict, SPK, 100_000).err().unwrap().to_string();
+        assert!(why.contains("never places it"), "{why}");
+
+        let registry = [
+            (split_intent(&t, &whole, "kaspa", OwnerType::Pubkey, &owner(5)).unwrap(), Some("kaspa")),
+            (activate_intent(&t, &pending, "kaspa", OwnerType::Pubkey, &owner(5)).unwrap(), Some("kaspa")),
+            (transfer_intent(&t, &active, OwnerType::Pubkey, &owner(6), 0).unwrap(), None),
+            (release_intent(&t, &pred, &active, &succ, 0).unwrap(), None),
+            (evict_intent(&t, &ppred, &pending, &psucc).unwrap(), None),
+        ];
+        for (intent, name) in registry {
+            crate::intents::validate_against_params(&intent, &t.params, name).unwrap();
+            let moved = TxIntent { change_index: Some(intent.outputs.len() as u32), ..intent };
+            let why = crate::intents::validate_against_params(&moved, &t.params, name).err().unwrap().to_string();
+            assert!(why.contains("never places it"), "{}: {why}", moved.kind);
+        }
+    }
+
+    #[test]
+    fn a_placed_change_round_trips_through_json() {
+        let t = fixture::templates();
+        let intent = placed(&t, 1);
+        let json = serde_json::to_string(&intent).unwrap();
+        assert!(json.contains("\"change_index\":1"), "{json}");
+        assert_eq!(serde_json::from_str::<TxIntent>(&json).unwrap(), intent);
+        let mut bare: serde_json::Value = serde_json::from_str(&json).unwrap();
+        bare.as_object_mut().unwrap().remove("change_index");
+        assert_eq!(serde_json::from_value::<TxIntent>(bare).unwrap().change_index, None);
     }
 }
