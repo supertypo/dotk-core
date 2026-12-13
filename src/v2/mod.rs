@@ -5,6 +5,7 @@ pub mod commit;
 pub mod contracts;
 pub mod decode;
 pub mod merkle;
+pub mod migration;
 pub mod params;
 pub mod state;
 
