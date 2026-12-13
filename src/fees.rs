@@ -35,7 +35,7 @@ pub fn net_bps(network: &str) -> Result<u64> {
 pub fn fee_mass(network: &str, tx: &Transaction) -> Result<u64> {
     let params = ConsensusParams::from(network_id(network)?);
     let masses = MassCalculator::new_with_consensus_params(&params).calc_non_contextual_masses(tx);
-    let cofactors = params.mempool_block_mass_limits().raw_post().cofactors();
+    let cofactors = params.block_mass_limits.cofactors();
     Ok(masses.compute_mass.max(masses.normalized_transient(&cofactors)))
 }
 
@@ -50,12 +50,12 @@ pub fn mass_caps(network: &str) -> Result<BlockMassLimits> {
 }
 
 fn caps_of(params: &ConsensusParams) -> BlockMassLimits {
-    params.mempool_block_mass_limits().after()
+    params.block_mass_limits
 }
 
 /// The longest signature script a node admits on one input.
 pub fn max_signature_script_len(network: &str) -> Result<usize> {
-    Ok(ConsensusParams::from(network_id(network)?).max_signature_script_len().after())
+    Ok(ConsensusParams::from(network_id(network)?).max_signature_script_len)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +127,7 @@ pub fn frontier_mass(network: &str, tx: &Transaction, entries: &[UtxoEntry]) -> 
         .calc_contextual_masses(&PopulatedTransaction::new(tx, entries.to_vec()))
         .context("this transaction has no computable storage mass, so no node can price it")?
         .storage_mass;
-    let cofactors = params.mempool_block_mass_limits().after().cofactors();
+    let cofactors = params.block_mass_limits.cofactors();
     Ok(Mass::new(calc.calc_non_contextual_masses(tx), ContextualMasses::new(storage)).normalized_max(&cofactors))
 }
 
@@ -142,7 +142,7 @@ pub fn required_fee(network: &str, tx: &Transaction, entries: &[UtxoEntry], mark
     if feerate.is_nan() || feerate <= 0.0 {
         return Ok(floor);
     }
-    let block = ConsensusParams::from(network_id(network)?).mempool_block_mass_limits().after().reference();
+    let block = ConsensusParams::from(network_id(network)?).block_mass_limits.reference();
     let mass = match ready_mass {
         Some(ready) if ready <= block => return Ok(floor),
         Some(_) => frontier_mass(network, tx, entries)?,
@@ -247,7 +247,7 @@ pub const REGISTRATION_FULL_BLOCK_GRAMS: u64 = 150_000;
 /// split's change still pays for the activation. It returns as change where the fees need less.
 pub fn full_block_headroom(network: &str, market: impl Into<Market>) -> Result<u64> {
     let Market { feerate, ready_mass } = market.into();
-    let block = ConsensusParams::from(network_id(network)?).mempool_block_mass_limits().after().reference();
+    let block = ConsensusParams::from(network_id(network)?).block_mass_limits.reference();
     let full = ready_mass.is_some_and(|ready| ready > block) && feerate.is_finite() && feerate > 0.0;
     Ok(if full { (feerate * REGISTRATION_FULL_BLOCK_GRAMS as f64).ceil().min(MAX_FEE_SOMPI as f64) as u64 } else { 0 })
 }

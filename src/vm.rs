@@ -27,7 +27,7 @@ pub(crate) fn execute_input(
         input_index,
         &populated.entries[input_index],
         EngineCtx::new(&sig_cache).with_reused(&reused).with_covenants_ctx(cov_ctx),
-        EngineFlags { covenants_enabled: true, ..Default::default() },
+        EngineFlags::default(),
         input.compute_commit.allowed_script_units(),
     );
     vm.execute()

@@ -491,7 +491,7 @@ pub fn push_spans(script: &[u8]) -> Vec<(usize, usize)> {
 
 /// One minimal data push, as the compiler's builder emits it.
 pub fn push_bytes(payload: &[u8]) -> Vec<u8> {
-    let mut b = ScriptBuilder::with_flags(EngineFlags { covenants_enabled: true, ..Default::default() });
+    let mut b = ScriptBuilder::with_flags(EngineFlags::default());
     b.add_data(payload).unwrap();
     b.drain()
 }

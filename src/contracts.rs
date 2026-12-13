@@ -180,10 +180,7 @@ impl Templates {
     fn sig_script(&self, abi: &SilAbiArtifact, func: &str, args: Vec<ArtifactValue>, redeem: Vec<u8>) -> Result<Vec<u8>> {
         let mut script = encode_contract_entry_sig_script(abi, sole_contract(abi)?, func, &args)
             .map_err(|e| anyhow!("building sigscript for {func}: {e}"))?;
-        let mut builder = kaspa_txscript::script_builder::ScriptBuilder::with_flags(kaspa_txscript::EngineFlags {
-            covenants_enabled: true,
-            ..Default::default()
-        });
+        let mut builder = kaspa_txscript::script_builder::ScriptBuilder::with_flags(kaspa_txscript::EngineFlags::default());
         builder.add_data(&redeem).map_err(|e| anyhow!("pushing redeem script: {e}"))?;
         script.extend(builder.drain());
         Ok(script)

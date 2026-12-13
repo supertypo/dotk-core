@@ -11,15 +11,15 @@ publish = false
 [workspace]
 
 [dependencies]
-# silverscript pins this rusty-kaspa revision, and covenant semantics must agree with it.
-kaspa-consensus-core = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "a41a333b08848f41bf737b72592e463a6011b8ac" }
-kaspa-txscript = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "a41a333b08848f41bf737b72592e463a6011b8ac" }
-kaspa-addresses = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "a41a333b08848f41bf737b72592e463a6011b8ac" }
-kaspa-wrpc-client = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "a41a333b08848f41bf737b72592e463a6011b8ac", optional = true }
-kaspa-rpc-core = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "a41a333b08848f41bf737b72592e463a6011b8ac", optional = true }
-kaspa-txscript-errors = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "a41a333b08848f41bf737b72592e463a6011b8ac" }
+# The rusty-kaspa release that silverscript v1.0.2 builds on, so covenant semantics agree.
+kaspa-consensus-core = { version = "=2.1.0" }
+kaspa-txscript = { version = "=2.2.0" }
+kaspa-addresses = { version = "=2.1.0" }
+kaspa-wrpc-client = { version = "=2.1.0", optional = true }
+kaspa-rpc-core = { version = "=2.1.0", optional = true }
+kaspa-txscript-errors = { version = "=2.1.0" }
 workflow-core = { version = "0.18.0", optional = true }
-silverscript-abi = { git = "https://github.com/kaspanet/silverscript", tag = "v1.0.0" }
+silverscript-abi = { git = "https://github.com/kaspanet/silverscript", tag = "v1.0.2" }
 blake2b_simd = "1.0.2"
 blake3 = "1.5"
 secp256k1 = { version = "0.29", features = ["global-context", "rand-std"] }
@@ -42,4 +42,4 @@ ring = { version = "0.17", features = ["wasm32_unknown_unknown_js"], optional = 
 [dev-dependencies]
 serde_json = "1"
 # Pins the mempool wording that `reject` classifies on.
-kaspa-mining-errors = { git = "https://github.com/kaspanet/rusty-kaspa", rev = "a41a333b08848f41bf737b72592e463a6011b8ac" }
+kaspa-mining-errors = { version = "=2.1.0" }
