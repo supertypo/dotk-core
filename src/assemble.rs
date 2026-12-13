@@ -237,6 +237,7 @@ pub fn assemble_sweep(sweep: &[CardInput], dest_spk: &str, fee: u64) -> Result<A
 }
 
 fn push_card_input(inputs: &mut Vec<TransactionInput>, entries: &mut Vec<UtxoEntry>, card: &CardInput) -> Result<()> {
+    ensure!(card.state.spender_type.needs_signature(), "a card whose spender is a script hash is swept by its own transaction");
     inputs.push(TransactionInput::new_with_compute_budget(
         card.outpoint.to_consensus()?,
         card.state.sweep_sig_script(None),

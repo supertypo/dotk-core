@@ -38,9 +38,10 @@ pub struct CardState {
     pub key: [u8; 32],
     /// `blake3(record blob)`.
     pub records: [u8; 32],
-    /// Key-owned schemes only. Any key the owner controls, so a P2SH owner can carry a card.
+    /// A key scheme, or `p2sh/v1`, whose spender sweeps by co-presence of an input at its address.
     pub spender_type: OwnerType,
-    /// The key's x, with an ECDSA parity in the scheme byte, as a deed stores its owner.
+    /// The key's x, with an ECDSA parity in the scheme byte, or the script hash, as a deed stores
+    /// its owner.
     pub spender: [u8; 32],
 }
 
@@ -62,8 +63,8 @@ impl TryFrom<CardStateWire> for CardState {
 
 impl CardState {
     pub fn new(key: [u8; 32], records: [u8; 32], spender_type: OwnerType, spender: [u8; 32]) -> Result<Self> {
-        ensure!(spender_type.needs_signature(), "a card's spender is a key: scheme {:#04x} has none", spender_type as u8);
-        ensure!(spender != [0u8; 32], "a card's spender is zero, which no key can satisfy");
+        ensure!(spender_type != OwnerType::CovenantId, "a card's spender is a key or a script hash, never a covenant id");
+        ensure!(spender != [0u8; 32], "a card's spender is zero, which nothing can satisfy");
         Ok(Self { key, records, spender_type, spender })
     }
 
@@ -83,7 +84,8 @@ impl CardState {
     }
 
     /// `<key> <records> OP_DROP OP_DROP <magic> OP_EQUALVERIFY <spender> OP_CHECKSIG`, with
-    /// `OP_CHECKSIGECDSA` over the compressed key for an ECDSA spender.
+    /// `OP_CHECKSIGECDSA` over the compressed key for an ECDSA spender. A `p2sh/v1` spender ends in
+    /// `OP_TXINPUTSPK <0x0000 ‖ P2SH(spender)> OP_EQUAL`, over the input that the sweep names.
     pub fn redeem_script(&self) -> Vec<u8> {
         let mut b = ScriptBuilder::new();
         b.add_data(&self.key).expect("a 32-byte push");
@@ -96,6 +98,14 @@ impl CardState {
             OwnerType::Pubkey => {
                 b.add_data(&self.spender).expect("a 32-byte push");
                 b.add_op(kaspa_txscript::opcodes::codes::OpCheckSig).expect("an opcode");
+            }
+            OwnerType::ScriptHash => {
+                b.add_op(kaspa_txscript::opcodes::codes::OpTxInputSpk).expect("an opcode");
+                let mut spk = vec![0u8, 0u8, 0xaa, 0x20];
+                spk.extend_from_slice(&self.spender);
+                spk.push(0x87);
+                b.add_data(&spk).expect("a 37-byte push");
+                b.add_op(kaspa_txscript::opcodes::codes::OpEqual).expect("an opcode");
             }
             _ => {
                 let compressed = self.spender_type.compressed_key(&self.spender).expect("a card spender is a key");
@@ -125,8 +135,39 @@ impl CardState {
         b.drain()
     }
 
+    /// `<witness> <magic> <redeem>`, the sweep of a `p2sh/v1` spender, whose address pays input
+    /// `witness`.
+    pub fn sweep_sig_script_by_witness(&self, witness: u32) -> Vec<u8> {
+        let mut b = ScriptBuilder::new();
+        b.add_i64(witness as i64).expect("a script number");
+        b.add_data(&CARD_MAGIC).expect("a 4-byte push");
+        b.add_data(&self.redeem_script()).expect("the redeem push");
+        b.drain()
+    }
+
     /// The card a signature script sweeps, or `None`. Only a byte-exact card sweep matches.
     pub fn swept_by(sig_script: &[u8]) -> Option<Self> {
+        Self::swept_by_signature(sig_script).or_else(|| Self::swept_by_witness(sig_script))
+    }
+
+    fn swept_by_witness(sig_script: &[u8]) -> Option<Self> {
+        let pushes = crate::watch::parse_pushes(sig_script).ok()?;
+        let [witness, magic, redeem] = pushes.as_slice() else { return None };
+        if magic[..] != CARD_MAGIC || redeem.len() != 114 || witness.len() > 4 {
+            return None;
+        }
+        let key: [u8; 32] = redeem.get(1..33)?.try_into().ok()?;
+        let records: [u8; 32] = redeem.get(34..66)?.try_into().ok()?;
+        let spender: [u8; 32] = redeem.get(80..112)?.try_into().ok()?;
+        let mut index = 0u32;
+        for (k, b) in witness.iter().enumerate() {
+            index |= (*b as u32) << (8 * k);
+        }
+        let state = Self::new(key, records, OwnerType::ScriptHash, spender).ok()?;
+        (state.sweep_sig_script_by_witness(index) == sig_script).then_some(state)
+    }
+
+    fn swept_by_signature(sig_script: &[u8]) -> Option<Self> {
         // `<0x41 sig(65)> <0x04 "dotk"> <OP_PUSHDATA1 len redeem>`, and the redeem opens
         // `<0x20 key(32)> <0x20 records(32)>` and closes `<push spender> <checksig>`.
         let sig: &[u8; SIG_LEN] = sig_script.get(1..1 + SIG_LEN)?.try_into().ok()?;
