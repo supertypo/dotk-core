@@ -19,6 +19,7 @@ pub mod registry;
 pub mod reject;
 pub mod sign;
 pub mod state;
+pub mod v2;
 pub mod vm;
 pub mod watch;
 
