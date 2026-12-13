@@ -38,22 +38,48 @@ pub struct OldDeed {
     pub history: Vec<OwnerRecord>,
 }
 
-/// The deeds of the old registry, keyed by name key.
+/// The deeds of the old registry, keyed by name key, and its gaps as `lo -> hi`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OldRegistry {
     pub deeds: BTreeMap<[u8; 32], OldDeed>,
+    pub gaps: BTreeMap<[u8; 32], [u8; 32]>,
+    pub genesis_seen: bool,
 }
 
 impl OldRegistry {
+    /// The genesis gap over the whole keyspace. A replay that never sees it refuses every
+    /// split, so a walk that starts too late cannot build a short list.
+    pub fn genesis(&mut self) -> Result<(), String> {
+        if self.genesis_seen {
+            return Err("the old registry's genesis appears twice".to_string());
+        }
+        self.genesis_seen = true;
+        self.gaps.insert(crate::registry::KEY_MIN, crate::registry::KEY_MAX);
+        Ok(())
+    }
+
+    fn take_gap(&mut self, txid: &[u8; 32], lo: &[u8; 32], hi: &[u8; 32]) -> Result<(), String> {
+        match self.gaps.get(lo) {
+            Some(h) if h == hi => {
+                self.gaps.remove(lo);
+                Ok(())
+            }
+            _ => Err(format!("transaction {} spends gap ({}, {}) that the replay does not hold", hex(txid), hex(lo), hex(hi))),
+        }
+    }
+
     /// Applies one operation that the old registry's lineage accepted. The replay starts at the
     /// genesis, so an operation on a deed it does not hold means the history is incomplete.
     pub fn apply(&mut self, txid: [u8; 32], op: &RegistryOp) -> Result<(), String> {
         let missing = |key: &[u8; 32]| format!("transaction {} spends deed {} that the replay never saw", hex(&txid), hex(key));
         match op {
-            RegistryOp::Split { new_key, .. } => {
+            RegistryOp::Split { gap, new_key, .. } => {
                 if self.deeds.contains_key(new_key) {
                     return Err(format!("transaction {} mints deed {} twice", hex(&txid), hex(new_key)));
                 }
+                self.take_gap(&txid, &gap.lo, &gap.hi)?;
+                self.gaps.insert(gap.lo, *new_key);
+                self.gaps.insert(*new_key, gap.hi);
                 self.deeds.insert(*new_key, OldDeed { status: Status::Pending, name: None, history: vec![] });
             }
             RegistryOp::Activate { spent, name, owner_type, owner } => {
@@ -72,8 +98,11 @@ impl OldRegistry {
                 }
                 deed.history.push(OwnerRecord { owner_type: *new_owner_type, owner: *new_owner, txid });
             }
-            RegistryOp::Release { dying, .. } | RegistryOp::Evict { dying, .. } => {
+            RegistryOp::Release { pred, dying, succ } | RegistryOp::Evict { pred, dying, succ } => {
                 self.deeds.remove(&dying.key).ok_or_else(|| missing(&dying.key))?;
+                self.take_gap(&txid, &pred.lo, &pred.hi)?;
+                self.take_gap(&txid, &succ.lo, &succ.hi)?;
+                self.gaps.insert(pred.lo, succ.hi);
             }
         }
         Ok(())
@@ -157,10 +186,6 @@ mod tests {
         [b; 32]
     }
 
-    fn gap() -> GapState {
-        GapState { lo: ZERO32, hi: [0xff; 32] }
-    }
-
     struct Chain {
         old: OldRegistry,
         n: u8,
@@ -168,7 +193,20 @@ mod tests {
 
     impl Chain {
         fn new() -> Self {
-            Self { old: OldRegistry::default(), n: 0 }
+            let mut old = OldRegistry::default();
+            old.genesis().unwrap();
+            Self { old, n: 0 }
+        }
+
+        fn covering(&self, key: &[u8; 32]) -> GapState {
+            let (lo, hi) = self.old.gaps.iter().find(|(lo, hi)| *lo < key && key < *hi).unwrap();
+            GapState { lo: *lo, hi: *hi }
+        }
+
+        fn around(&self, key: &[u8; 32]) -> (GapState, GapState) {
+            let (lo, _) = self.old.gaps.iter().find(|(_, hi)| *hi == key).unwrap();
+            let hi = self.old.gaps[key];
+            (GapState { lo: *lo, hi: *key }, GapState { lo: *key, hi })
         }
 
         fn tx(&mut self) -> [u8; 32] {
@@ -178,7 +216,8 @@ mod tests {
 
         fn split(&mut self, name: &str) {
             let t = self.tx();
-            self.old.apply(t, &RegistryOp::Split { gap: gap(), new_key: key_of(name), claim: [1; 32] }).unwrap();
+            let gap = self.covering(&key_of(name));
+            self.old.apply(t, &RegistryOp::Split { gap, new_key: key_of(name), claim: [1; 32] }).unwrap();
         }
 
         fn activate(&mut self, name: &str, owner_type: OwnerType, owner: [u8; 32]) {
@@ -264,7 +303,9 @@ mod tests {
         c.split("pending");
         let t = c.tx();
         let dying = DeedState::active(key_of("gone"), OwnerType::Pubkey, ALICE, padded_name("gone"));
-        c.old.apply(t, &RegistryOp::Release { pred: gap(), dying, succ: gap() }).unwrap();
+        let (pred, succ) = c.around(&key_of("gone"));
+        c.old.apply(t, &RegistryOp::Release { pred, dying, succ }).unwrap();
+        assert!(c.old.gaps.values().all(|hi| *hi != key_of("gone")), "the release merged the two gaps");
         let list = migration_list(&c.old, &BTreeSet::new()).unwrap();
         let names: BTreeSet<&str> = list.iter().map(|m| m.leaf.name.as_str()).collect();
         assert_eq!(names, BTreeSet::from(["zeta", "alpha", "mid"]));
@@ -294,5 +335,19 @@ mod tests {
         let spent = DeedState::active(key_of("late"), OwnerType::Pubkey, ALICE, padded_name("late"));
         let op = RegistryOp::Transfer { spent, new_owner_type: OwnerType::Pubkey, new_owner: BOB };
         assert!(old.apply([1; 32], &op).unwrap_err().contains("never saw"));
+    }
+
+    #[test]
+    fn a_replay_that_starts_after_the_genesis_or_splits_an_unknown_gap_is_refused() {
+        let whole = GapState { lo: ZERO32, hi: [0xff; 32] };
+        let split = RegistryOp::Split { gap: whole, new_key: key_of("early"), claim: [1; 32] };
+        let mut late = OldRegistry::default();
+        assert!(late.apply([1; 32], &split).unwrap_err().contains("does not hold"));
+
+        let mut c = Chain::new();
+        c.activate("early", OwnerType::Pubkey, ALICE);
+        let stale = RegistryOp::Split { gap: whole, new_key: key_of("other"), claim: [1; 32] };
+        assert!(c.old.apply([2; 32], &stale).unwrap_err().contains("does not hold"));
+        assert!(c.old.genesis().is_err(), "a second genesis is refused");
     }
 }
