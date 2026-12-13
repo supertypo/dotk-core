@@ -4,7 +4,7 @@
   "registryCovenantId": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
   "gapAbi": {
     "schema_version": 1,
-    "compiler_version": "0.1.0",
+    "compiler_version": "0.1.2",
     "structs": {
       "DeedState": {
         "fields": [
@@ -6495,7 +6495,7 @@
   },
   "deedAbi": {
     "schema_version": 1,
-    "compiler_version": "0.1.0",
+    "compiler_version": "0.1.2",
     "structs": {},
     "contracts": {
       "DotkDeed": {
