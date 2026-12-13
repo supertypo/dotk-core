@@ -106,8 +106,8 @@ fn data_len_for(bytes: usize) -> usize {
     bytes * 8 / 5 + usize::from(!bytes.is_multiple_of(5)) + 8
 }
 
-/// A Kaspa address from untrusted text. `Address::try_from` panics on a checksum-valid string of the
-/// wrong payload length, so the version is read first and any other length refused.
+/// A Kaspa address from untrusted text. The version is read first, so a payload of the wrong length
+/// is refused with the length that its version takes.
 pub fn parse(text: &str, prefix: Prefix) -> Result<Address, String> {
     let (got, data) = text.split_once(':').ok_or("the address carries no network prefix")?;
     if got != prefix.to_string() {
