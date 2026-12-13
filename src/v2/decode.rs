@@ -56,6 +56,11 @@ fn decode_input<S>(
     Ok(Decoded { state: decode(region)?, entry, args: args.to_vec() })
 }
 
+/// Whether the last push of a sigscript is a redeem of this template.
+fn spends_template(template: &Template, sig_script: &[u8]) -> bool {
+    parse_pushes(sig_script).ok().is_some_and(|p| p.last().is_some_and(|redeem| state_region(template, redeem).is_some()))
+}
+
 fn arg32(args: &[Vec<u8>], i: usize) -> Result<[u8; 32], String> {
     args.get(i).and_then(|a| <[u8; 32]>::try_from(a.as_slice()).ok()).ok_or_else(|| format!("argument {i} is not 32 bytes"))
 }
@@ -100,10 +105,14 @@ impl Templates {
     /// which a transaction that consensus accepted cannot be.
     pub fn classify(&self, input_sig_scripts: &[Vec<u8>]) -> Result<Option<RegistryOp>, String> {
         let Some(first) = input_sig_scripts.first() else { return Ok(None) };
-        if let Ok(gap) = self.decode_gap_input(first) {
+        if spends_template(&self.gap, first) {
+            let gap = self.decode_gap_input(first)?;
             return self.classify_gap(&gap, input_sig_scripts).map(Some);
         }
-        let Ok(deed) = self.decode_deed_input(first) else { return Ok(None) };
+        if !spends_template(&self.deed, first) {
+            return Ok(None);
+        }
+        let deed = self.decode_deed_input(first)?;
         match deed.entry {
             Entrypoint::Transfer => {
                 let ot = arg_byte(&deed.args, 0)?;
