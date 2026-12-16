@@ -8,6 +8,11 @@ pub const MAX_REFUND_FEE: u64 = 100_000_000;
 /// The ceiling on a relative lock: `OP_CHECKSEQUENCEVERIFY` takes a 32-bit window.
 pub const MAX_RELATIVE_DAA: u64 = u32::MAX as u64;
 
+/// The floor on `bond` and `gap_value`: 0.5 KAS. A registry output weighs about four times a plain
+/// output of the same value in KIP-9 storage mass, so at this floor a `migrate` and a `register`
+/// with a card use about half of the storage mass that a transaction can carry.
+pub const MIN_REGISTRY_VALUE: u64 = 50_000_000;
+
 /// The first lock time that counts as a timestamp, so every DAA lock stays below it.
 pub const LOCK_TIME_THRESHOLD: u64 = 500_000_000_000;
 
@@ -81,6 +86,11 @@ impl Params {
             }
             if value > MAX_PARAM_VALUE {
                 return Err(format!("{label} is {value}, above the {MAX_PARAM_VALUE} sompi ceiling"));
+            }
+        }
+        for (label, value) in [("bond", self.bond), ("gap_value", self.gap_value)] {
+            if value < MIN_REGISTRY_VALUE {
+                return Err(format!("{label} is {value}, below the {MIN_REGISTRY_VALUE} sompi floor of a registry output"));
             }
         }
         if self.refund_fee > MAX_REFUND_FEE {
@@ -158,6 +168,9 @@ pub(crate) mod tests {
     fn a_parameter_set_is_range_checked() {
         assert!(sane().validate().is_ok());
         assert!(Params { commit_stake: MIN_OUTPUT_VALUE - 1, ..sane() }.validate().is_err());
+        assert!(Params { bond: MIN_REGISTRY_VALUE, gap_value: MIN_REGISTRY_VALUE, ..sane() }.validate().is_ok());
+        assert!(Params { bond: MIN_REGISTRY_VALUE - 1, ..sane() }.validate().is_err());
+        assert!(Params { gap_value: MIN_REGISTRY_VALUE - 1, ..sane() }.validate().is_err());
         assert!(Params { commit_stake: MAX_PARAM_VALUE + 1, ..sane() }.validate().is_err());
         assert!(Params { refund_fee: MAX_REFUND_FEE + 1, ..sane() }.validate().is_err());
         assert!(Params { t_commit: MAX_RELATIVE_DAA + 1, ..sane() }.validate().is_err());
