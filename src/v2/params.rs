@@ -9,8 +9,9 @@ pub const MAX_REFUND_FEE: u64 = 100_000_000;
 pub const MAX_RELATIVE_DAA: u64 = u32::MAX as u64;
 
 /// The floor on `bond` and `gap_value`: 0.5 KAS. A registry output weighs about four times a plain
-/// output of the same value in KIP-9 storage mass, so at this floor a `migrate` and a `register`
-/// with a card use about half of the storage mass that a transaction can carry.
+/// output of the same value in KIP-9 storage mass. At this floor, with every other value at
+/// `MIN_OUTPUT_VALUE`, a `register` with a card is the heaviest shape, at about 62% of the storage
+/// mass that a transaction can carry.
 pub const MIN_REGISTRY_VALUE: u64 = 50_000_000;
 
 /// The first lock time that counts as a timestamp, so every DAA lock stays below it.
