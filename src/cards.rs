@@ -1,4 +1,5 @@
-//! Cards: a name's optional record set, a plain P2SH output minted at output 1 of the owner's `transfer`.
+//! Cards: a name's optional record set, a plain P2SH output minted at output 1 of a `register` or of a
+//! `transfer` that keeps the owner.
 
 use std::collections::BTreeMap;
 
@@ -274,6 +275,18 @@ pub fn verify(deed: &crate::intents::DeedUtxo, card: &CardState, card_utxo: Opti
     );
     ensure!(blob.len() <= CARD_BLOB_MAX, "rule 4: the blob is {} bytes, over the {CARD_BLOB_MAX} byte cap", blob.len());
     ensure!(records_of(blob) == card.records, "rule 3: the blob is not the one the card commits to");
+    Ok(())
+}
+
+/// Rule 6, over the transaction that created the deed's current UTXO: a card counts only where
+/// that transaction kept the deed's owner. `before` is the owner the spent deed held, or `None` for
+/// a register. A node does not serve that transaction, so a reader that cannot see it takes a card
+/// only from an indexer that applies this rule.
+pub fn verify_owner_kept(before: Option<(OwnerType, [u8; 32])>, deed: &DeedState) -> Result<()> {
+    ensure!(
+        before.is_none_or(|b| b == (deed.owner_type, deed.owner)),
+        "rule 6: the transaction that minted the card changed the deed's owner, so the card speaks for nobody"
+    );
     Ok(())
 }
 
@@ -803,6 +816,21 @@ mod tests {
         assert!(why(verify(&escrow, &card, Some(&live), &blob)).starts_with("rule 5"), "a name in escrow carries no records");
         let other = CardState::new([5u8; 32], records_of(&blob), OwnerType::Pubkey, [7u8; 32]).unwrap();
         assert!(why(verify(&deed, &other, Some(&live), &blob)).contains("another name"));
+    }
+
+    #[test]
+    fn rule_6_takes_a_card_only_from_a_register_or_a_transfer_that_kept_the_owner() {
+        let key = crate::names::key_of("kaspa");
+        let deed = DeedState::active(key, OwnerType::Pubkey, [7u8; 32], crate::names::padded_name("kaspa"));
+        verify_owner_kept(None, &deed).expect("a register");
+        verify_owner_kept(Some((OwnerType::Pubkey, [7u8; 32])), &deed).expect("a records save");
+        let why = |r: Result<()>| r.unwrap_err().to_string();
+        assert!(
+            why(verify_owner_kept(Some((OwnerType::Pubkey, [8u8; 32])), &deed)).starts_with("rule 6"),
+            "a transfer to another key"
+        );
+        assert!(why(verify_owner_kept(Some((OwnerType::P2pkEcdsaEven, [7u8; 32])), &deed)).starts_with("rule 6"), "another scheme");
+        assert!(why(verify_owner_kept(Some((OwnerType::CovenantId, [9u8; 32])), &deed)).starts_with("rule 6"), "an exit from escrow");
     }
 
     fn schnorr_x(secret: &[u8; 32]) -> [u8; 32] {

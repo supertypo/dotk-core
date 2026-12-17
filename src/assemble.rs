@@ -96,6 +96,12 @@ pub fn assemble_with_cards(
         intent.kind,
         intent.outputs.len()
     );
+    // The deed's state holds its owner, so the continuation pays to the spent deed's script exactly
+    // when the owner stays (rule 6 of `cards::verify_owner_kept`).
+    ensure!(
+        cards.mint.is_none() || intent.inputs.first().is_some_and(|deed| deed.spk == intent.outputs[0].spk),
+        "a card is minted only in a transfer that keeps the owner, and this transfer moves the name to another one"
+    );
     assemble_with_change_duty(intent, cards, funding, change_spk, fee, &[])
 }
 
@@ -464,16 +470,34 @@ mod tests {
     fn only_a_transfer_mints_a_card() {
         let t = fixture::templates();
         let (pred, active, succ) = fixture::active(&t, "kaspa");
-        let next = crate::state::DeedState { owner: owner(6), ..active.state };
-        assert!(crate::cards::CardMint::for_deed(&next, vec![], OwnerType::Pubkey, [0xff; 32]).is_err(), "an off-curve spender");
-        let mint = crate::cards::CardMint::for_deed(&next, vec![0xa0], OwnerType::Pubkey, owner(6)).unwrap();
+        assert!(
+            crate::cards::CardMint::for_deed(&active.state, vec![], OwnerType::Pubkey, [0xff; 32]).is_err(),
+            "an off-curve spender"
+        );
+        let mint = crate::cards::CardMint::for_deed(&active.state, vec![0xa0], OwnerType::Pubkey, owner(5)).unwrap();
         let plan = CardPlan { mint: Some(mint), sweep: vec![] };
         let funded = [coin(0xf0, 10 * 100_000_000)];
-        let transfer = transfer_intent(&t, &active, OwnerType::Pubkey, &owner(6), 0).unwrap();
-        assemble_with_cards(&transfer, &plan, &funded, SPK, 100_000).unwrap();
+        let save = transfer_intent(&t, &active, OwnerType::Pubkey, &owner(5), 0).unwrap();
+        assemble_with_cards(&save, &plan, &funded, SPK, 100_000).unwrap();
         let release = release_intent(&t, &pred, &active, &succ, 0).unwrap();
         let why = assemble_with_cards(&release, &plan, &funded, SPK, 100_000).err().unwrap().to_string();
         assert!(why.contains("minted in a transfer"), "{why}");
+    }
+
+    #[test]
+    fn a_transfer_to_another_owner_mints_no_card() {
+        let t = fixture::templates();
+        let (_, active, _) = fixture::active(&t, "kaspa");
+        let funded = [coin(0xf0, 10 * 100_000_000)];
+        for (owner_type, to) in [(OwnerType::Pubkey, owner(6)), (OwnerType::P2pkEcdsaEven, owner(5))] {
+            let next = crate::state::DeedState { owner_type, owner: to, ..active.state };
+            let mint = crate::cards::CardMint::for_deed(&next, vec![0xa0], owner_type, to).unwrap();
+            let plan = CardPlan { mint: Some(mint), sweep: vec![] };
+            let gift = transfer_intent(&t, &active, owner_type, &to, 0).unwrap();
+            let why = assemble_with_cards(&gift, &plan, &funded, SPK, 100_000).err().unwrap().to_string();
+            assert!(why.contains("keeps the owner"), "{why}");
+            assemble(&gift, &funded, SPK, 100_000).expect("the same transfer without a card");
+        }
     }
 
     #[test]
@@ -511,9 +535,9 @@ mod tests {
         let whole = fixture::gap(&t, crate::registry::KEY_MIN, crate::registry::KEY_MAX, 0xa3);
         let funded = [coin(0xf0, 10 * 100_000_000)];
         let transfer = transfer_intent(&t, &active, OwnerType::Pubkey, &owner(6), 0).unwrap();
+        let save = transfer_intent(&t, &active, OwnerType::Pubkey, &owner(5), 0).unwrap();
         let evict = evict_intent(&t, &ppred, &pending, &psucc).unwrap();
-        let next = crate::state::DeedState { owner: owner(6), ..active.state };
-        let mint = crate::cards::CardMint::for_deed(&next, vec![0xa0], OwnerType::Pubkey, owner(6)).unwrap();
+        let mint = crate::cards::CardMint::for_deed(&active.state, vec![0xa0], OwnerType::Pubkey, owner(5)).unwrap();
         let plan = CardPlan { mint: Some(mint), sweep: vec![] };
         let built: Vec<(TxIntent, AssembledTx)> = vec![
             {
@@ -527,7 +551,7 @@ mod tests {
                 (i, a)
             },
             (transfer.clone(), assemble(&transfer, &funded, SPK, 100_000).unwrap()),
-            (transfer.clone(), assemble_with_cards(&transfer, &plan, &funded, SPK, 100_000).unwrap()),
+            (save.clone(), assemble_with_cards(&save, &plan, &funded, SPK, 100_000).unwrap()),
             (transfer.clone(), assemble_with_payload(&transfer, &funded, SPK, 100_000, b"terms").unwrap()),
             {
                 let i = release_intent(&t, &pred, &active, &succ, 0).unwrap();
@@ -565,8 +589,8 @@ mod tests {
             "8512a9e25a1c59a77290698c34970555767fe2a8319f282619ab2add0792e873",
         ),
         (
-            "d1c048985c9f17ffc96f966e2085d805bb934b7e0e1cfc23cfda98af203b4acd",
-            "cc3c8b98aa0d07dfa2e7bb80af208965a0460de4d882bd9b9ef5f7274126982a",
+            "fb77fa7b29fa34be8118ee34e51f71e33387b7c43ffcc6b46135baaa7ab9f8eb",
+            "849267a848e9672b7fd4e16235542060b8bfc53413456d2c2e7206765368311a",
         ),
         (
             "d1c048985c9f17ffc96f966e2085d805bb934b7e0e1cfc23cfda98af203b4acd",
@@ -681,10 +705,9 @@ mod tests {
         let whole = fixture::gap(&t, crate::registry::KEY_MIN, crate::registry::KEY_MAX, 0xa3);
         let funded = [coin(0xf0, 10 * 100_000_000)];
 
-        let mut transfer = transfer_intent(&t, &active, OwnerType::Pubkey, &owner(6), 0).unwrap();
+        let mut transfer = transfer_intent(&t, &active, OwnerType::Pubkey, &owner(5), 0).unwrap();
         transfer.change_index = Some(1);
-        let next = crate::state::DeedState { owner: owner(6), ..active.state };
-        let mint = crate::cards::CardMint::for_deed(&next, vec![0xa0], OwnerType::Pubkey, owner(6)).unwrap();
+        let mint = crate::cards::CardMint::for_deed(&active.state, vec![0xa0], OwnerType::Pubkey, owner(5)).unwrap();
         let plan = CardPlan { mint: Some(mint), sweep: vec![] };
         let why = assemble_with_cards(&transfer, &plan, &funded, SPK, 100_000).err().unwrap().to_string();
         assert!(why.contains("mints no card"), "{why}");
